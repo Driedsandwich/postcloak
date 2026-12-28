@@ -166,16 +166,22 @@
       const card = link.closest('div[role="link"]');
       if (card && article.contains(card)) {
         // ポスト全体を包む箱と、時刻リンクだけを包む箱は引用・カードと区別する。
-        const wrapsPost = card.parentElement === article && article.childElementCount === 1 &&
-          card.textContent.trim() === article.textContent.trim();
-        const wrapsTime = time && card.childElementCount === 1 && card.firstElementChild === link &&
-          card.textContent.trim() === link.textContent.trim();
+        const wrapsPost = wrapsOnly(article, card);
+        const wrapsTime = time && wrapsOnly(card, link);
         if (!wrapsPost && !wrapsTime) continue;
       }
       if (time) return url;
       if (!fallback) fallback = url;
     }
     return fallback;
+  }
+
+  // 途中に要素があっても、別の要素や本文が枝分かれしていなければ同じ囲み。
+  function wrapsOnly(wrapper, inner) {
+    for (let el = inner; el !== wrapper; el = el.parentElement) {
+      if (el.parentElement.childElementCount !== 1) return false;
+    }
+    return wrapper.textContent.trim() === inner.textContent.trim();
   }
 
   // ページ内の href は相対形（/alice/status/123）で書かれているので、

@@ -424,6 +424,65 @@ test('時刻リンクだけを包む箱は、ポスト本文からも使える',
   assert.equal(h.sent[0].url, 'https://x.com/alice/status/123');
 });
 
+test('ポスト全体を包む箱と article の間に要素があっても本文から開ける', () => {
+  const h = harness();
+  h.load();
+  const box = makeEl('div');
+  box.setAttribute('role', 'link');
+  const article = makeArticleWithLinks([{ href: '/alice/status/123', time: true, box }]);
+  const body = makeEl('p');
+  body.textContent = '外側の本文';
+  body.parentElement = box;
+  box.childElementCount = 2;
+  box.textContent = '外側の本文 9:30';
+  const wrapper = makeEl('div');
+  box.parentElement = wrapper;
+  wrapper.parentElement = article;
+  wrapper.childElementCount = 1;
+  wrapper.textContent = box.textContent;
+  article.childElementCount = 1;
+  article.textContent = box.textContent;
+  article.parentElement = h.html;
+
+  const expected = 'https://x.com/alice/status/123';
+  assert.equal(shiftAltClick(h, body), true);
+  assert.equal(h.sent[0].url, expected);
+  h.fire('contextmenu', { target: body });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, expected);
+});
+
+test('時刻リンクだけを包む箱に要素が1枚増えても、別の画像より時刻を優先する', () => {
+  const h = harness();
+  h.load();
+  const box = makeEl('div');
+  box.setAttribute('role', 'link');
+  const article = makeArticleWithLinks([
+    { href: '/alice/status/123', time: true, box },
+    { href: '/bob/status/999/photo/1' },
+  ]);
+  const link = article.querySelector('a[href*="/status/"]');
+  link.textContent = '9:30';
+  const wrapper = makeEl('span');
+  link.parentElement = wrapper;
+  wrapper.parentElement = box;
+  wrapper.childElementCount = 1;
+  wrapper.firstElementChild = link;
+  wrapper.textContent = link.textContent;
+  box.childElementCount = 1;
+  box.firstElementChild = wrapper;
+  box.textContent = link.textContent;
+  article.childElementCount = 3;
+  article.parentElement = h.html;
+  const body = makeEl('p');
+  body.parentElement = article;
+
+  const expected = 'https://x.com/alice/status/123';
+  assert.equal(shiftAltClick(h, body), true);
+  assert.equal(h.sent[0].url, expected);
+  h.fire('contextmenu', { target: body });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, expected);
+});
+
 test('本文が article 直下のテキストでも、引用の箱をポスト全体とみなさない', () => {
   const h = harness();
   h.load();
