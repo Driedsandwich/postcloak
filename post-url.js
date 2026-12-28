@@ -28,7 +28,7 @@ var PostCloakUrl = (function () {
   // ポスト本体にぶら下がる派生ページ。許す形を1つずつ書き出し、これ以外の
   // 追加セグメントは弾く。派生ページは 301 せず 200 を返すので、
   // そのまま開くと目的の画面に着かない。だから本体へ戻してから開く。
-  var DERIVED_TAIL = /(?:\/(?:photo|video)\/\d+|\/(?:analytics|likes|retweets|quotes))\/?$/;
+  var DERIVED_TAIL = /(?:\/(?:photo|video)\/\d+|\/(?:analytics|likes|retweets|quotes))$/;
 
   // href をポストのURLへ正規化する。ポストでなければ null。
   //
@@ -52,11 +52,9 @@ var PostCloakUrl = (function () {
     if (url.port !== '') return null;
     if (ALLOWED_HOSTS.indexOf(url.hostname) === -1) return null;
 
-    // 派生ページは1段だけ剥がす。/photo/1/evil のように後ろが続く形は
-    // ここで剥がれず、下の完全一致に落ちて弾かれる。
-    var path = url.pathname.replace(DERIVED_TAIL, '');
-    // 末尾のスラッシュだけは許す（/alice/status/123/ は同じポスト）。
-    if (path.length > 1) path = path.replace(/\/$/, '');
+    // 末尾のスラッシュを先に1つだけ外す。派生ページを剥がしたあとに
+    // 外すと、/status/123//photo/1 の途中の空セグメントまで消してしまう。
+    var path = url.pathname.replace(/\/$/, '').replace(DERIVED_TAIL, '');
 
     for (var i = 0; i < BASE_PATHS.length; i++) {
       if (BASE_PATHS[i].test(path)) {
