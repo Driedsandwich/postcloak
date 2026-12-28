@@ -44,28 +44,38 @@ function makeEl(tag) {
 }
 
 // <article> の中に「<time> を包むパーマリンク」が1本ある形だけを作る。
-// 本物の querySelector は実装せず、content.js が投げてくる2種類のセレクタに答える。
 function makeArticle(href) {
-  const article = makeEl('article');
-  const link = makeEl('a');
-  link.setAttribute('href', href);
-  const time = makeEl('time');
-  time.closest = () => link;
-  article.querySelector = (selector) => (selector.includes('time') ? time : link);
-  return article;
+  return makeArticleWithLinks([{ href, time: true }]);
 }
 
-// <article> の中に、文書順に並んだ複数のリンクを置く。links は { href, time } の配列で、
-// time が true のリンクだけが <time> を包む。content.js が投げる2種類のセレクタに、
-// 本物の querySelector と同じく「文書順で最初に当たったもの」を返す。
-// makeArticle は selector に time が含まれれば常に time を返すので、
-// パーマリンクの優先順位（<time> を包むリンクを先に見る）を見分けられない。
+// 文書順にリンクを置く。box は引用など、リンクを包む要素。
+// 更新前の版も走らせるので、最初の1件を探す querySelector にも答える。
 function makeArticleWithLinks(links) {
   const article = makeEl('article');
-  const els = links.map(({ href, time }) => {
+  article.contains = (el) => {
+    for (; el; el = el.parentElement) {
+      if (el === article) return true;
+    }
+    return false;
+  };
+  const els = links.map(({ href, time, box }) => {
     const a = makeEl('a');
     a.setAttribute('href', href);
-    a.parentElement = article;
+    if (box) box.parentElement = article;
+    a.parentElement = box || article;
+    a.closest = (selector) => {
+      for (let el = a; el; el = el.parentElement) {
+        if (selector === 'article, [hidden]' &&
+            (el.tagName === 'ARTICLE' || el.getAttribute('hidden') !== null)) return el;
+        if (selector === 'div[role="link"]' &&
+            el.tagName === 'DIV' && el.getAttribute('role') === 'link') return el;
+      }
+      return null;
+    };
+    a.querySelector = (selector) => {
+      assert.equal(selector, 'time:not([hidden], [hidden] *)');
+      return a._time || null;
+    };
     if (time) {
       const t = makeEl('time');
       t.parentElement = a;
@@ -75,6 +85,10 @@ function makeArticleWithLinks(links) {
     return a;
   });
   const isStatus = (a) => a.getAttribute('href').includes('/status/');
+  article.querySelectorAll = (selector) => {
+    assert.equal(selector, 'a[href*="/status/"]');
+    return els.filter(isStatus);
+  };
   article.querySelector = (selector) => {
     if (selector === 'a[href*="/status/"] time') {
       const a = els.find((el) => isStatus(el) && el._time);
@@ -173,6 +187,7 @@ function harness({ version = '9.9.9', shareWith, contentSrc = CONTENT_SRC } = {}
     URL,
     Event,
     Date: { now: () => clock },
+    performance: { now: () => clock },
     setTimeout: (fn, ms) => {
       const id = nextTimerId++;
       timers.set(id, { fn, ms });
@@ -324,6 +339,105 @@ test('<time> を包むリンクが無ければ、文書順で最初の /status/ 
   assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/bob/status/999');
 });
 
+test('本文のリンク選びで、先にある引用の時刻を外側の時刻と取り違えない', () => {
+  const h = harness();
+  h.load();
+  const box = makeEl('div');
+  box.setAttribute('role', 'link');
+  const article = makeArticleWithLinks([
+    { href: '/bob/status/999', time: true, box },
+    { href: '/alice/status/123', time: true },
+  ]);
+  article.parentElement = h.html;
+  h.fire('contextmenu', { target: article });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/alice/status/123');
+  assert.equal(shiftAltClick(h, box), true);
+  assert.equal(h.sent[0].url, 'https://x.com/alice/status/123');
+
+  // 引用の画像への直接のクリックは引用元を開く。
+  const photo = h.linkElement('/bob/status/999/photo/1');
+  photo.parentElement = box;
+  assert.equal(shiftAltClick(h, photo), true);
+  assert.equal(h.sent[1].url, 'https://x.com/bob/status/999');
+});
+
+test('本文のリンク選びで、再描画前の非表示の時刻を採らない', () => {
+  const h = harness();
+  h.load();
+  const old = makeEl('div');
+  old.setAttribute('hidden', '');
+  const article = makeArticleWithLinks([
+    { href: '/bob/status/999', time: true, box: old },
+    { href: '/alice/status/123', time: true },
+  ]);
+  article.parentElement = h.html;
+  assert.equal(shiftAltClick(h, article), true);
+  assert.equal(h.sent[0].url, 'https://x.com/alice/status/123');
+});
+
+test('本文のリンク選びで、時刻がなくても別の article や対象外のリンクを飛ばす', () => {
+  const h = harness();
+  h.load();
+  const article = makeArticleWithLinks([
+    { href: '/bob/status/999/photo/1', box: makeEl('article') },
+    { href: 'https://example.com/status/2' },
+    { href: '/alice/status/123/analytics' },
+  ]);
+  article.parentElement = h.html;
+  h.fire('contextmenu', { target: article });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/alice/status/123');
+});
+
+test('本文のリンク選びで、引用の画像しかない間は外側のクリックを奪わない', () => {
+  const h = harness();
+  h.load();
+  const box = makeEl('div');
+  box.setAttribute('role', 'link');
+  const article = makeArticleWithLinks([{ href: '/bob/status/999/photo/1', box }]);
+  article.parentElement = h.html;
+  assert.equal(shiftAltClick(h, article), false);
+  assert.deepEqual(h.sent, []);
+});
+
+test('本文のリンク選びで、対象外の時刻リンクのあとも探す', () => {
+  const h = harness();
+  h.load();
+  const article = makeArticleWithLinks([
+    { href: 'https://example.com/status/2', time: true },
+    { href: '/alice/status/123', time: true },
+  ]);
+  article.parentElement = h.html;
+  h.fire('contextmenu', { target: article });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/alice/status/123');
+});
+
+test('時刻リンクだけを包む箱は、ポスト本文からも使える', () => {
+  const h = harness();
+  h.load();
+  const box = makeEl('div');
+  box.setAttribute('role', 'link');
+  const article = makeArticleWithLinks([{ href: '/alice/status/123', time: true, box }]);
+  box.firstElementChild = article.querySelector('a[href*="/status/"]');
+  box.childElementCount = 1;
+  article.parentElement = h.html;
+  assert.equal(shiftAltClick(h, article), true);
+  assert.equal(h.sent[0].url, 'https://x.com/alice/status/123');
+});
+
+test('本文が article 直下のテキストでも、引用の箱をポスト全体とみなさない', () => {
+  const h = harness();
+  h.load();
+  const quote = makeEl('div');
+  quote.setAttribute('role', 'link');
+  quote.textContent = '引用文 9:30';
+  const article = makeArticleWithLinks([{ href: '/bob/status/999', time: true, box: quote }]);
+  article.childElementCount = 1;
+  article.textContent = quote.textContent + ' 本文';
+  article.parentElement = h.html;
+  assert.equal(shiftAltClick(h, article), false);
+  assert.deepEqual(h.sent, []);
+});
+
 test('一度渡したURLは捨てられ、二度目は返さない', () => {
   const h = harness();
   h.load();
@@ -411,6 +525,40 @@ test('時計が60秒を超えていれば返さない', () => {
   h.load();
   h.fire('contextmenu', { target: h.postElement('/alice/status/123') });
   h.advance(TTL + 1);
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, null);
+});
+
+test('時計の巻き戻しで、遅れた timer の控えの期限が延びない', () => {
+  const h = harness();
+  let elapsed = 0;
+  h.sandbox.performance.now = () => elapsed;
+  h.load();
+  h.fire('contextmenu', { target: h.postElement('/alice/status/123') });
+  // 65秒の間に時計が10秒戻り、見かけの経過時間は55秒。timer はまだ動かない。
+  elapsed = 65_000;
+  h.advance(55_000);
+  assert.equal(h.pendingTimers(TTL), 1);
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, null);
+  assert.equal(h.pendingTimers(TTL), 0);
+  assert.equal(h.created.at(-1).textContent, 'msg:errorNoPostFound');
+});
+
+test('時計の巻き戻しで、記録時よりも前になったら控えを使わない', () => {
+  const h = harness();
+  // スリープ中に経過時間の計測も止まった場合。
+  h.sandbox.performance.now = () => 0;
+  h.load();
+  h.fire('contextmenu', { target: h.postElement('/alice/status/123') });
+  h.advance(-1);
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, null);
+});
+
+test('経過時間の計測だけ止まっていても、時計が60秒進んだら控えを使わない', () => {
+  const h = harness();
+  h.sandbox.performance.now = () => 0;
+  h.load();
+  h.fire('contextmenu', { target: h.postElement('/alice/status/123') });
+  h.advance(TTL);
   assert.equal(h.ask({ type: 'getContextTarget' }).url, null);
 });
 
@@ -912,6 +1060,60 @@ function shiftAltClick(h, target) {
   });
   return prevented;
 }
+
+function svgLinkElement(h, attribute, href) {
+  const link = h.linkElement(null);
+  link.tagName = 'a';
+  link.localName = 'a';
+  link.namespaceURI = 'http://www.w3.org/2000/svg';
+  if (attribute === 'href') link.setAttribute('href', href);
+  link.getAttributeNS = (namespace, localName) => {
+    assert.equal(namespace, 'http://www.w3.org/1999/xlink');
+    assert.equal(localName, 'href');
+    // DOM は属性の接頭辞によらず、名前空間とローカル名で一致させる。
+    return attribute.endsWith(':href') ? href : null;
+  };
+  return link;
+}
+
+test('リンクの判定で、SVG のプロフィールへの遷移を奪わない', () => {
+  const h = harness();
+  h.load();
+  const link = svgLinkElement(h, 'href', '/alice');
+  link.parentElement = h.postElement('/alice/status/123');
+  const icon = makeEl('path');
+  icon.parentElement = link;
+  assert.equal(shiftAltClick(h, icon), false);
+  assert.deepEqual(h.sent, []);
+  h.fire('contextmenu', { target: icon });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/alice/status/123');
+});
+
+test('リンクの判定で、SVG の画像リンクは囲みのポストより優先する', () => {
+  const h = harness();
+  h.load();
+  for (const attr of ['href', 'xlink:href', 'old:href']) {
+    const link = svgLinkElement(h, attr, '/bob/status/999/photo/1');
+    link.parentElement = h.postElement('/alice/status/123');
+    assert.equal(shiftAltClick(h, link), true);
+    assert.equal(h.sent.at(-1).url, 'https://x.com/bob/status/999');
+    h.fire('contextmenu', { target: link });
+    assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/bob/status/999');
+  }
+});
+
+test('リンクの判定で、href のない a は本文として扱う', () => {
+  const h = harness();
+  h.load();
+  const placeholder = makeEl('a');
+  placeholder.parentElement = h.postElement('/alice/status/123');
+  assert.equal(shiftAltClick(h, placeholder), true);
+  assert.equal(h.sent[0].url, 'https://x.com/alice/status/123');
+  // href が空文字のリンクは指定そのものがない場合と区別する。
+  placeholder.setAttribute('href', '');
+  assert.equal(shiftAltClick(h, placeholder), false);
+  assert.equal(h.sent.length, 1);
+});
 
 test('Shift+Alt クリックがポストのリンクの上なら、そのポストを開く', () => {
   const h = harness();

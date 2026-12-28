@@ -56,7 +56,7 @@
   // メニューのクリックは background 側で起きるので、そこから問い合わせを受けて返す。
   // content script はページが開いている限り生き続けるため、
   // service worker のように途中で捨てられる心配がない。
-  let lastContext = null; // { url, at, generation, source }
+  let lastContext = null; // { url, at, started, generation, source }
   let lastContextTimer = null;
   let contextGeneration = 0;
 
@@ -85,7 +85,7 @@
     if (!url) return;
 
     const generation = ++contextGeneration;
-    lastContext = { url, at: Date.now(), generation, source };
+    lastContext = { url, at: Date.now(), started: performance.now(), generation, source };
 
     // 自分の handle だけを片づける。
     //
@@ -131,27 +131,51 @@
     let el = start && start.nodeType === Node.TEXT_NODE ? start.parentElement : start;
 
     while (el && el !== document.documentElement) {
-      if (el.tagName === 'A') {
-        const url = postUrl(el.getAttribute('href'));
-        if (url) return { url, source: 'link' };
-        if (stopAtLink) return { url: null, source: null };
+      // SVG の <a> もリンクとして扱う。古い href は接頭辞によらず名前空間で読む。
+      // href の指定がない <a> はリンクではないので、本文の探索を続ける。
+      const svgLink = el.localName === 'a' && el.namespaceURI === 'http://www.w3.org/2000/svg';
+      if (el.tagName === 'A' || svgLink) {
+        const href = el.getAttribute('href') ??
+          (svgLink ? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : null);
+        if (href !== null) {
+          const url = postUrl(href);
+          if (url) return { url, source: 'link' };
+          if (stopAtLink) return { url: null, source: null };
+        }
       }
       if (el.tagName === 'ARTICLE') {
-        return { url: postUrl(permalinkHref(el)), source: 'fallback' };
+        return { url: permalinkUrl(el), source: 'fallback' };
       }
       el = el.parentElement;
     }
     return { url: null, source: null };
   }
 
-  // article の中からパーマリンクの href を取り出す。
+  // article の中からパーマリンクを取り出す。
   // 「最初の /status/ リンク」ではなく <time> を包むリンクを先に見る。
   // 実測（2026-08-03・ログイン状態の x.com・52件）では両者は一致したが、
   // 画面によっては /analytics や引用元のリンクが文書順で先に来ることがある。
-  function permalinkHref(article) {
-    const timed = article.querySelector('a[href*="/status/"] time');
-    const a = (timed && timed.closest('a')) || article.querySelector('a[href*="/status/"]');
-    return a ? a.getAttribute('href') : null;
+  function permalinkUrl(article) {
+    let fallback = null;
+    for (const link of article.querySelectorAll('a[href*="/status/"]')) {
+      // 別のポストや、再描画で隠れた部分のリンクは本文の候補にしない。
+      if (link.closest('article, [hidden]') !== article) continue;
+      const url = postUrl(link.getAttribute('href'));
+      if (!url) continue;
+      const time = link.querySelector('time:not([hidden], [hidden] *)');
+      const card = link.closest('div[role="link"]');
+      if (card && article.contains(card)) {
+        // ポスト全体を包む箱と、時刻リンクだけを包む箱は引用・カードと区別する。
+        const wrapsPost = card.parentElement === article && article.childElementCount === 1 &&
+          card.textContent.trim() === article.textContent.trim();
+        const wrapsTime = time && card.childElementCount === 1 && card.firstElementChild === link &&
+          card.textContent.trim() === link.textContent.trim();
+        if (!wrapsPost && !wrapsTime) continue;
+      }
+      if (time) return url;
+      if (!fallback) fallback = url;
+    }
+    return fallback;
   }
 
   // ページ内の href は相対形（/alice/status/123）で書かれているので、
@@ -221,8 +245,11 @@
       // timer も一緒に解除する。
       clearLastContext();
       // timer は停止中のタブなどで遅れて動くことがあるので、時刻の判定も残す。
-      // どちらか一方ではなく、両方で 60 秒を超えた値を返さないようにする。
-      const fresh = ctx && Date.now() - ctx.at < CONTEXT_TTL_MS;
+      // 時計の巻き戻しで期限が延びないよう、単調時計も見る。
+      // スリープ中に単調時計が止まる環境のため、実時刻も引き続き確かめる。
+      const age = ctx && Date.now() - ctx.at;
+      const fresh = ctx && age >= 0 && age < CONTEXT_TTL_MS &&
+        performance.now() - ctx.started < CONTEXT_TTL_MS;
       if (!fresh) notify(TEXT.noPost);
       sendResponse({ url: fresh ? ctx.url : null });
       return false;

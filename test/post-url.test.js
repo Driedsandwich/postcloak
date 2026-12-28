@@ -126,3 +126,14 @@ test('許可ホストの一覧が4つのまま変わっていない', () => {
     'x.com',
   ]);
 });
+
+test('派生ページの前後に空の区切りが余っていればポストとみなさない', () => {
+  for (const base of ['https://x.com/alice/status/123', 'https://twitter.com/i/web/status/1']) {
+    for (const tail of ['photo/1', 'video/2', 'analytics', 'likes', 'retweets', 'quotes']) {
+      assert.equal(toPostUrl(base + '/' + tail + '/'), base);
+      assert.equal(toPostUrl(base + '/' + tail + '//'), null);
+      assert.equal(toPostUrl(base + '//' + tail), null);
+      assert.equal(toPostUrl(base + '//' + tail + '/?s=20#top'), null);
+    }
+  }
+});
