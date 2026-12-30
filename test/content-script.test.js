@@ -198,6 +198,11 @@ function harness({ version = '9.9.9', shareWith, contentSrc = CONTENT_SRC } = {}
     },
   };
   sandbox.window = sandbox;
+  // window の listener も同じ一覧に入れ、どちらで受けたかの印だけ付ける。
+  sandbox.addEventListener = (type, fn, capture) => {
+    domListeners.push({ type, fn, capture: Boolean(capture), onWindow: true });
+  };
+  sandbox.removeEventListener = document.removeEventListener;
 
   const ctx = vm.createContext(sandbox);
 
@@ -226,6 +231,10 @@ function harness({ version = '9.9.9', shareWith, contentSrc = CONTENT_SRC } = {}
     // 場面ごとに差し替えられる（AltGr の判定を撃つため）。
     fire(type, event) {
       dispatch(domListeners, type, { isTrusted: true, ...event });
+    },
+    // ページの処理が window でイベントを止めた場合。先に登録した window の listener にだけ届く。
+    fireStoppedAtWindow(type, event) {
+      dispatch(domListeners.filter((l) => l.onWindow), type, { isTrusted: true, ...event });
     },
     // 時計を進める（timer は自動では動かない）
     advance(ms) {
@@ -1317,4 +1326,12 @@ test('修飾キーが揃っていないクリックには反応しない', () =>
     });
   }
   assert.deepEqual(h.sent, []);
+});
+
+test('ページが右クリックを window で止めても、前のポストを開かない', () => {
+  const h = harness();
+  h.load();
+  h.fire('contextmenu', { target: h.postElement('/alice/status/1') });
+  h.fireStoppedAtWindow('contextmenu', { target: h.postElement('/bob/status/2') });
+  assert.equal(h.ask({ type: 'getContextTarget' }).url, 'https://x.com/bob/status/2');
 });

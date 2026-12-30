@@ -208,7 +208,10 @@
     const target = resolveStatusTarget(e.target, false);
     setLastContext(target.url, target.source);
   }
-  document.addEventListener('contextmenu', onContextMenu, true);
+  // document ではなく window で受ける。イベントは window に先に届くので、ページの処理が
+  // window でイベントを止めると document には来ず、前の右クリックで控えたポストを開いてしまう。
+  // この script は document_start で入るため、window ではページの処理より先に呼ばれる。
+  window.addEventListener('contextmenu', onContextMenu, true);
 
   /* ---------- 3. Shift+Alt クリック ---------- */
 
@@ -404,7 +407,7 @@
   // 直前に出した帯をこの回だけは見せるため（消すのは onRevived）。
   function retire() {
     retired = true;
-    document.removeEventListener('contextmenu', onContextMenu, true);
+    window.removeEventListener('contextmenu', onContextMenu, true);
     document.removeEventListener('click', onClick, true);
     clearLastContext();
   }
